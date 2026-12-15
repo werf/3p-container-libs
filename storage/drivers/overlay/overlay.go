@@ -180,6 +180,11 @@ func hasMetacopyOption(opts []string) bool {
 	return slices.Contains(opts, "metacopy=on")
 }
 
+func mountProgramFlagIsTrue(home string) bool {
+	flag, err := os.ReadFile(getMountProgramFlagFile(home))
+	return err == nil && strings.TrimSpace(string(flag)) == "true"
+}
+
 func getMountProgramFlagFile(path string) string {
 	return filepath.Join(path, mountProgramFlagFile)
 }
@@ -368,8 +373,11 @@ func Init(home string, options graphdriver.Options) (graphdriver.Driver, error) 
 		if supported, err := SupportsNativeOverlay(home, runhome); err != nil {
 			return nil, err
 		} else if !supported {
-			if path, err := exec.LookPath("fuse-overlayfs"); err == nil {
+			path, lookErr := exec.LookPath("fuse-overlayfs")
+			if lookErr == nil {
 				opts.mountProgram = path
+			} else if mountProgramFlagIsTrue(home) {
+				return nil, fmt.Errorf("storage %q is used with fuse-overlayfs, but \"fuse-overlayfs\" binary is not found: %w", home, lookErr)
 			}
 		}
 	}
