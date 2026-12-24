@@ -3,6 +3,7 @@ package storage
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	digest "github.com/opencontainers/go-digest"
@@ -628,4 +629,26 @@ func TestStoreDelete(t *testing.T) {
 	require.Nil(t, err)
 
 	store.Free()
+}
+
+// Run with -race: canUseShifting is called without graphLock, while any store call can reload the driver.
+func TestCanUseShiftingDuringDriverReload(t *testing.T) {
+	store := newTestStore(t, StoreOptions{}).(*store)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 1000 {
+			store.canUseShifting(nil, nil)
+		}
+	})
+	for range 20 {
+		_, err := store.Shutdown(false)
+		assert.NoError(t, err)
+		_, err = store.GraphDriver()
+		assert.NoError(t, err)
+	}
+	wg.Wait()
+
+	_, err := store.Shutdown(true)
+	require.NoError(t, err)
 }
