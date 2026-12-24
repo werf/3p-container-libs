@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -775,6 +776,11 @@ type store struct {
 	disableVolatile bool
 	transientStore  bool
 
+	// shiftingDriver is the same driver as graphDriver, for canUseShifting(): it runs with layer store locks held,
+	// so taking graphLock there would violate the locking hierarchy. Using a driver that is being replaced is safe
+	// for that, because all drivers of a store are created with the same options.
+	shiftingDriver atomic.Pointer[drivers.Driver]
+
 	// The following fields can only be accessed with graphLock held.
 	graphLockLastWrite lockfile.LastWrite
 	// FIXME: This field is only set when holding graphLock, but locking rules of the driver
@@ -963,7 +969,7 @@ func (s *store) load() error {
 		if err != nil {
 			return err
 		}
-		s.graphDriver = driver
+		s.setGraphDriverLocked(driver)
 		s.graphDriverName = driver.String()
 		return nil
 	}(); err != nil {
@@ -1089,13 +1095,20 @@ func (s *store) startUsingGraphDriver() error {
 			return fmt.Errorf("graph driver name changed from %q to %q during reload",
 				s.graphDriverName, driver.String())
 		}
-		s.graphDriver = driver
+		s.setGraphDriverLocked(driver)
 		s.layerStoreUseGetters = nil
 		s.graphLockLastWrite = lastWrite
 	}
 
 	succeeded = true
 	return nil
+}
+
+// setGraphDriverLocked replaces the graph driver.
+// The caller must hold s.graphLock.
+func (s *store) setGraphDriverLocked(driver drivers.Driver) {
+	s.graphDriver = driver
+	s.shiftingDriver.Store(&driver)
 }
 
 // stopUsingGraphDriver releases graphLock obtained by startUsingGraphDriver.
@@ -1468,7 +1481,7 @@ func (s *store) writeToAllStores(fn func(rlstore rwLayerStore) error) error {
 // On entry:
 // - rlstore must be locked for writing
 func (s *store) canUseShifting(uidmap, gidmap []idtools.IDMap) bool {
-	return s.graphDriver.SupportsShifting(uidmap, gidmap)
+	return (*s.shiftingDriver.Load()).SupportsShifting(uidmap, gidmap)
 }
 
 // On entry:
